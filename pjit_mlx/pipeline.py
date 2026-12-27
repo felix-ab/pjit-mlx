@@ -49,7 +49,25 @@ def footprint_gb() -> float | None:
 
 def tier_paths(tier: str) -> tuple[Path, Path]:
     """The dit/ and text_encoder/ directories of a published MLX tier, downloaded on first use."""
-    root = _snapshot(TIERS[tier], ["dit/*", "text_encoder/*"])
+    root = _snapshot(TIERS[tier], ["config.json", "dit/*", "text_encoder/*"])
+    # Older cached tiers predate the pipeline manifest. Keep them usable offline.
+    manifest = root / "config.json"
+    if manifest.is_file():
+        spec = json.loads(manifest.read_text())
+        if (spec.get("format"), spec.get("version"), spec.get("tier")) != ("pjit-mlx", 1, tier):
+            raise ValueError(f"Unexpected P-JiT tier manifest for {tier}: {manifest}")
+        for name in ("dit", "text_encoder"):
+            component = spec["components"][name]
+            keys = ("config", "weights", "embedding") if name == "text_encoder" else ("config", "weights")
+            for key in keys:
+                path = root / component[key]
+                if path.parent != root / name or not path.is_file():
+                    raise FileNotFoundError(f"Incomplete P-JiT {tier} snapshot: missing {name} {key}")
+            config = json.loads((root / component["config"]).read_text())["pjit_mlx"]
+            if config["quantization"] != component["quantization"]:
+                raise ValueError(f"Wrong {name} quantization for tier {tier}")
+            if name == "text_encoder" and config["layers"] != spec["text_layers"]:
+                raise ValueError(f"Unexpected caption layers for tier {tier}")
     return root / "dit", root / "text_encoder"
 
 
